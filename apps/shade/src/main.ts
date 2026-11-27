@@ -23,6 +23,7 @@ interface Settings {
   rustdesk_path: string;
   devices_path: string;
   poll_secs: number;
+  hide_ids: boolean;
 }
 
 interface AppState {
@@ -148,7 +149,7 @@ function renderTiles(): string {
           <div class="tile-frame" data-tile="${esc(id)}"></div>
           <div class="tile-cap">
             <span class="dot ${d?.status ?? "online"}"></span>
-            <span class="tile-name" title="${esc(id)}">${esc(d?.name ?? id)}</span>
+            <span class="tile-name" ${s.settings.hide_ids ? "" : `title="${esc(id)}"`}>${esc(d?.name ?? (s.settings.hide_ids ? "Session" : id))}</span>
           </div>
         </div>`;
     })
@@ -226,7 +227,7 @@ function renderList(): string {
 
   const rows = devs
     .map((d, i) => {
-      const sub = [d.rustdesk_id, d.os, ...d.tags.map((t) => `<span class="tag">#${esc(t)}</span>`)]
+      const sub = [s.settings.hide_ids ? "" : d.rustdesk_id, d.os, ...d.tags.map((t) => `<span class="tag">#${esc(t)}</span>`)]
         .filter(Boolean)
         .join(" · ");
       const pw =
@@ -293,6 +294,8 @@ function renderSettings(): string {
       <label>Monitor</label>
       <select name="monitor">${mons.map((m, i) => `<option value="${i}" ${i === s.monitor ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
       <label>Status poll (s)</label><input name="poll_secs" type="number" min="5" max="600" value="${s.poll_secs}" />
+      <label>Privacy</label><label class="check"><input type="checkbox" name="hide_ids" ${s.hide_ids ? "checked" : ""} /> Hide RustDesk IDs</label>
+      <div class="hint">For screenshots, recordings and screen sharing.</div>
       <h4>RustDesk account</h4>
       <label>Status</label>
       <div class="account">${
@@ -427,6 +430,7 @@ async function saveSettings() {
     key: str("key"),
     rustdesk_path: str("rustdesk_path"),
     devices_path: str("devices_path"),
+    hide_ids: f.get("hide_ids") === "on",
   };
   try {
     await invoke("save_settings", { settings });

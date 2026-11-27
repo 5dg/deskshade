@@ -48,6 +48,8 @@ pub struct Settings {
     pub devices_path: String,
     /// Seconds between online-status polls.
     pub poll_secs: u64,
+    /// Don't show RustDesk IDs in the UI, for screenshots and screen sharing.
+    pub hide_ids: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             rustdesk_path: String::new(),
             devices_path: String::new(),
             poll_secs: 20,
+            hide_ids: false,
         }
     }
 }
