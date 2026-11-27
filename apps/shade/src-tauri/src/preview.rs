@@ -27,9 +27,27 @@ pub struct Tile {
     pub rect: Rect,
 }
 
+/// The RustDesk ID from the start of a session window title. RustDesk shows either `<ID>` or
+/// `<ID>@<peer hostname>` there (both seen with 1.5.3), so anything from `@` on is dropped.
+pub fn session_id(title_head: &str) -> String {
+    title_head.split('@').next().unwrap_or("").trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::session_id;
+
+    #[test]
+    fn session_id_from_title() {
+        assert_eq!(session_id("123456789"), "123456789");
+        assert_eq!(session_id("123456789@office-pc"), "123456789");
+        assert_eq!(session_id(" 123456789 @ host "), "123456789");
+    }
+}
+
 #[cfg(windows)]
 mod imp {
-    use super::{Rect, Tile};
+    use super::{session_id, Rect, Tile};
     use std::collections::HashMap;
     use std::sync::Mutex;
     use windows::core::BOOL;
@@ -77,8 +95,8 @@ mod imp {
             let out = &mut *(lp.0 as *mut Vec<(String, isize)>);
             if IsWindowVisible(h).as_bool() {
                 let t = title(h);
-                if let Some(id) = t.strip_suffix(" - Remote Desktop - RustDesk") {
-                    out.push((id.trim().to_string(), h.0 as isize));
+                if let Some(head) = t.strip_suffix(" - Remote Desktop - RustDesk") {
+                    out.push((session_id(head), h.0 as isize));
                 }
             }
             BOOL(1)

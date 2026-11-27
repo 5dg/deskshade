@@ -41,7 +41,7 @@ Done and checked by hand (1920×1080 at 150%):
 - **Live session tiles** (ADR-0002): every open RustDesk session appears as a live DWM thumbnail, side by side, wrapping and shrinking to fit. Clicking a tile switches to that session.
 - **No separate RustDesk install needed:**
   - If this PC has no RustDesk, "Get RustDesk" downloads the official portable build from RustDesk's GitHub releases, checks GitHub's SHA-256 digest **and** RustDesk's Authenticode signature, and keeps it in `%LOCALAPPDATA%\DeskShade\rustdesk\`. An existing install is used if present.
-  - Tested: download and verification succeed, and the portable copy unpacks itself and runs. `deskshade --get-rustdesk` does the same from a terminal.
+  - Tested end to end on a PC with RustDesk uninstalled: download and verification succeed, and connecting through the portable copy opens an authenticated session with a live tile. `deskshade --get-rustdesk` does the same download from a terminal.
 - **Settings panel:** hotkey, monitor, poll interval, server fields (empty means public servers), RustDesk path, devices file.
 - **Release builds:** `scripts/release-shade.ps1` builds the NSIS installer with build-machine paths scrubbed from the binary.
 - **Sign in to RustDesk inside DeskShade:** Google, GitHub or Microsoft, through RustDesk's own OIDC flow. The token is saved to RustDesk's config and RustDesk's client is restarted (with a prompt if sessions are open). Settings shows the account and has Sign out. Tested: the account status is read correctly, and the sign-in request gets a provider URL from RustDesk's server. The full browser round trip still needs a hand test.
