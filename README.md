@@ -17,7 +17,7 @@ Click a device to connect. Click a thumbnail to jump to that session.
 2. **On this PC, install DeskShade:** download `DeskShade_x.y.z_x64-setup.exe` from [Releases](../../releases) and run it. Windows SmartScreen may warn you because the build isn't code-signed; choose *More info → Run anyway*. Or build it yourself (see below).
 3. **Start DeskShade.** A small pill appears at the top centre of your screen, and an icon appears in the tray.
 4. **Get RustDesk for this PC:** you don't need to install RustDesk on this PC yourself. If it isn't already installed, the shade shows **Get RustDesk**. One click downloads RustDesk's official build from its GitHub releases, verifies its checksum and code signature, and keeps it in DeskShade's folder. No installer or admin rights needed. If RustDesk is already installed, DeskShade uses that copy instead.
-   - **If you use RustDesk's public servers,** sign in to RustDesk once (free; Google, GitHub, etc.): tray icon → **Open RustDesk (sign in)**. RustDesk's public server refuses connections from clients that aren't signed in. You don't need this with your own server.
+   - **If you use RustDesk's public servers,** sign in to RustDesk once (free) straight from the shade: click **Google**, **GitHub** or **Microsoft** and finish in your browser. DeskShade saves the sign-in for RustDesk. RustDesk's public server refuses connections from clients that aren't signed in. You don't need this with your own server. You can sign out under Settings → RustDesk account.
 5. **Add your devices:** open the shade and click the ✎ icon to edit `devices.json`, then save it and click ⟳:
    ```json
    { "devices": [
@@ -53,6 +53,7 @@ pnpm tauri build        # installer in src-tauri\target\release\bundle\nsis\
 | Connecting | It runs stock `RustDesk.exe --connect <id> [--password …]`, using your installed RustDesk or DeskShade's own verified copy. |
 | Live tiles | Windows DWM thumbnails of each RustDesk session window, the same API the taskbar uses. They use almost no CPU ([ADR-0002](docs/adr/0002-live-tiles-via-dwm.md)). |
 | Passwords | Windows Credential Manager (`keyring` crate). |
+| RustDesk sign-in | The same browser sign-in RustDesk uses (`/api/oidc/auth`). The token is saved into RustDesk's own config, and RustDesk's client restarts to pick it up. If sessions are open, DeskShade asks first. |
 
 **Known limits:**
 - Tiles only exist for sessions that are open and not minimized.

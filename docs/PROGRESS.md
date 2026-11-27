@@ -44,7 +44,8 @@ Done and checked by hand (1920×1080 at 150%):
   - Tested: download and verification succeed, and the portable copy unpacks itself and runs. `deskshade --get-rustdesk` does the same from a terminal.
 - **Settings panel:** hotkey, monitor, poll interval, server fields (empty means public servers), RustDesk path, devices file.
 - **Release builds:** `scripts/release-shade.ps1` builds the NSIS installer with build-machine paths scrubbed from the binary.
-- `cargo test`: 9 unit tests pass.
+- **Sign in to RustDesk inside DeskShade:** Google, GitHub or Microsoft, through RustDesk's own OIDC flow. The token is saved to RustDesk's config and RustDesk's client is restarted (with a prompt if sessions are open). Settings shows the account and has Sign out. Tested: the account status is read correctly, and the sign-in request gets a provider URL from RustDesk's server. The full browser round trip still needs a hand test.
+- `cargo test`: 11 unit tests pass.
 
 Not done, or limited:
 - **Fullscreen on connect:** needs the RustDesk fork (Phase 3).

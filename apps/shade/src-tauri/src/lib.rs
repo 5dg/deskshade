@@ -16,6 +16,7 @@ mod launch;
 mod online;
 mod preview;
 mod rustdesk_get;
+mod signin;
 
 use config::{Device, Settings};
 use serde::Serialize;
@@ -69,6 +70,49 @@ struct Shared {
     /// RustDesk download in progress: (bytes done, total).
     rd_download: Option<(u64, u64)>,
     rd_error: Option<String>,
+    signin: SignIn,
+    signin_cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Signing in to RustDesk from DeskShade (signin.rs).
+#[derive(Clone)]
+enum SignIn {
+    Idle,
+    /// Waiting for the user to finish in the browser.
+    Waiting { url: String },
+    /// Signed in, but saving it means restarting RustDesk, which closes open sessions. Ask first.
+    NeedsRestart { token: String, user_info: String, name: String },
+    Error(String),
+}
+
+#[derive(Serialize)]
+struct SignInDto {
+    state: &'static str,
+    url: Option<String>,
+    name: Option<String>,
+    error: Option<String>,
+}
+
+impl From<&SignIn> for SignInDto {
+    fn from(s: &SignIn) -> Self {
+        let mut d = SignInDto { state: "idle", url: None, name: None, error: None };
+        match s {
+            SignIn::Idle => {}
+            SignIn::Waiting { url } => {
+                d.state = "waiting";
+                d.url = Some(url.clone());
+            }
+            SignIn::NeedsRestart { name, .. } => {
+                d.state = "restart";
+                d.name = Some(name.clone());
+            }
+            SignIn::Error(e) => {
+                d.state = "error";
+                d.error = Some(e.clone());
+            }
+        }
+        d
+    }
 }
 
 struct AppState {
@@ -106,6 +150,11 @@ struct StateDto {
     rustdesk: Option<String>,
     rd_download: Option<(u64, u64)>,
     rd_error: Option<String>,
+    /// RustDesk account sign-in on this PC (required by RustDesk's public server).
+    account: signin::Account,
+    signin: SignInDto,
+    /// True when using RustDesk's public servers (no custom ID server set).
+    public_server: bool,
 }
 
 // ---------- window placement ----------
@@ -341,7 +390,103 @@ fn get_state(app: AppHandle, state: State) -> StateDto {
         rustdesk: launch::find_rustdesk(&s.settings).map(|p| p.display().to_string()),
         rd_download: s.rd_download,
         rd_error: s.rd_error.clone(),
+        account: signin::account(),
+        signin: SignInDto::from(&s.signin),
+        public_server: s.settings.id_server.trim().is_empty(),
     }
+}
+
+fn set_signin(app: &AppHandle, v: SignIn) {
+    app.state::<Arc<AppState>>().inner.lock().unwrap().signin = v;
+    let _ = app.emit("shade://changed", ());
+}
+
+/// Save a finished sign-in for RustDesk. This restarts RustDesk's client, so it only runs
+/// unprompted when no sessions are open.
+fn finish_signin(app: &AppHandle, token: &str, user_info: &str) {
+    match signin::finish(token, user_info) {
+        Ok(()) => set_signin(app, SignIn::Idle),
+        Err(e) => set_signin(app, SignIn::Error(e)),
+    }
+}
+
+/// Start signing in to RustDesk with a provider (`google`, `github`, `microsoft`): open the
+/// browser, then wait for it in the background.
+#[tauri::command]
+fn signin_start(app: AppHandle, state: State, op: String) -> Result<(), String> {
+    if !matches!(op.as_str(), "google" | "github" | "microsoft") {
+        return Err(format!("unknown sign-in provider '{op}'"));
+    }
+    let settings = state.inner.lock().unwrap().settings.clone();
+    let exe = launch::find_rustdesk(&settings).ok_or("Get RustDesk first")?;
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let mut s = state.inner.lock().unwrap();
+        s.signin_cancel.store(true, std::sync::atomic::Ordering::SeqCst); // stop any earlier attempt
+        s.signin_cancel = cancel.clone();
+    }
+    set_signin(&app, SignIn::Waiting { url: String::new() });
+    std::thread::spawn(move || {
+        let pending = match signin::start(&settings.id_server, &exe, &op) {
+            Ok(p) => p,
+            Err(e) => return set_signin(&app, SignIn::Error(e)),
+        };
+        if let Err(e) = signin::open_in_browser(&pending.url) {
+            return set_signin(&app, SignIn::Error(e));
+        }
+        set_signin(&app, SignIn::Waiting { url: pending.url.clone() });
+        let c = cancel.clone();
+        match signin::wait(&pending, move || c.load(std::sync::atomic::Ordering::SeqCst)) {
+            Ok((token, user_info, name)) => {
+                if preview::open_ids().is_empty() {
+                    finish_signin(&app, &token, &user_info);
+                } else {
+                    set_signin(&app, SignIn::NeedsRestart { token, user_info, name });
+                }
+            }
+            Err(e) if e == "cancelled" => {}
+            Err(e) => set_signin(&app, SignIn::Error(e)),
+        }
+    });
+    Ok(())
+}
+
+/// Finish a sign-in that's waiting for RustDesk to restart. This closes open sessions.
+#[tauri::command]
+fn signin_finish(app: AppHandle, state: State) {
+    let pending = state.inner.lock().unwrap().signin.clone();
+    if let SignIn::NeedsRestart { token, user_info, .. } = pending {
+        std::thread::spawn(move || finish_signin(&app, &token, &user_info));
+    }
+}
+
+/// Reopen the browser on the pending sign-in page (only the URL RustDesk's server gave us).
+#[tauri::command]
+fn signin_reopen(state: State) -> Result<(), String> {
+    let s = state.inner.lock().unwrap().signin.clone();
+    match s {
+        SignIn::Waiting { url } if !url.is_empty() => signin::open_in_browser(&url),
+        _ => Err("no sign-in in progress".into()),
+    }
+}
+
+#[tauri::command]
+fn signin_cancel(app: AppHandle, state: State) {
+    state.inner.lock().unwrap().signin_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+    set_signin(&app, SignIn::Idle);
+}
+
+/// Sign RustDesk out on this PC. Restarts RustDesk's client, closing open sessions.
+#[tauri::command]
+fn sign_out(app: AppHandle, state: State) {
+    let settings = state.inner.lock().unwrap().settings.clone();
+    std::thread::spawn(move || {
+        let exe = launch::find_rustdesk(&settings);
+        match signin::sign_out(&settings.id_server, exe.as_deref()) {
+            Ok(()) => set_signin(&app, SignIn::Idle),
+            Err(e) => set_signin(&app, SignIn::Error(e)),
+        }
+    });
 }
 
 /// Download DeskShade's own portable RustDesk in the background (see rustdesk_get.rs).
@@ -541,6 +686,8 @@ pub fn run() {
             hotkey_error: None,
             rd_download: None,
             rd_error: None,
+            signin: SignIn::Idle,
+            signin_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }),
         poll_tx: Mutex::new(poll_tx),
     });
@@ -571,7 +718,12 @@ pub fn run() {
             pin,
             tiles_sync,
             get_rustdesk,
-            open_rustdesk
+            open_rustdesk,
+            signin_start,
+            signin_finish,
+            signin_reopen,
+            signin_cancel,
+            sign_out
         ])
         .on_window_event(|window, event| {
             if window.label() == WINDOW {
@@ -598,7 +750,7 @@ pub fn run() {
             let edit = MenuItem::with_id(app, "edit", "Edit devices…", true, None::<&str>)?;
             let reload = MenuItem::with_id(app, "reload", "Reload devices", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
-            let rustdesk = MenuItem::with_id(app, "rustdesk", "Open RustDesk (sign in)", true, None::<&str>)?;
+            let rustdesk = MenuItem::with_id(app, "rustdesk", "Open RustDesk", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Quit DeskShade", true, None::<&str>)?;
             let sep = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&open, &settings, &rustdesk, &sep, &edit, &reload, &sep, &quit])?;

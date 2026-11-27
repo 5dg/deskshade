@@ -42,6 +42,9 @@ interface AppState {
   rustdesk: string | null;
   rd_download: [number, number] | null;
   rd_error: string | null;
+  account: { signed_in: boolean; name: string | null };
+  signin: { state: "idle" | "waiting" | "restart" | "error"; url: string | null; name: string | null; error: string | null };
+  public_server: boolean;
 }
 
 const pillDots = document.getElementById("pill-dots")!;
@@ -54,8 +57,8 @@ let selected = 0;
 let pwFor: string | null = null;
 let busy: string | null = null;
 let flash: string | null = null;
-/** Set when DeskShade itself just fetched RustDesk, so we can suggest the one-time sign-in. */
-let rdJustInstalled = false;
+/** The user chose "Later" for a sign-in that needs RustDesk to restart. */
+let signinLater = false;
 
 // Layout (logical px). Must match styles.css.
 const PANEL_MIN_W = 460;
@@ -174,10 +177,42 @@ function renderRustDeskBanner(): string {
       <button class="primary" data-get-rd>${s.rd_error ? "Try again" : "Get RustDesk"}</button>
     </div>`;
   }
-  if (rdJustInstalled) {
+  return renderSignInBanner();
+}
+
+const PROVIDERS: [string, string][] = [["google", "Google"], ["github", "GitHub"], ["microsoft", "Microsoft"]];
+const providerButtons = () =>
+  PROVIDERS.map(([op, label]) => `<button data-signin="${op}">${label}</button>`).join("");
+
+/** Signing in to RustDesk, right here in DeskShade. RustDesk's public server only connects
+ *  signed-in users. */
+function renderSignInBanner(): string {
+  const s = state!;
+  const si = s.signin;
+  if (si.state === "waiting") {
     return `<div class="banner">
-      <div class="banner-text"><b>RustDesk is ready.</b> If you use RustDesk's public servers, sign in to RustDesk once (it's free); they refuse connections otherwise.</div>
-      <div class="banner-actions"><button class="primary" data-open-rd>Open RustDesk to sign in</button><button class="ghost" data-dismiss-rd>Done</button></div>
+      <div class="banner-text"><b>Finish signing in in your browser…</b> DeskShade picks it up automatically.</div>
+      <div class="banner-actions">${si.url ? '<button data-signin-reopen>Open the sign-in page again</button>' : ""}<button class="ghost" data-signin-cancel>Cancel</button></div>
+    </div>`;
+  }
+  if (si.state === "restart" && !signinLater) {
+    const n = s.sessions.length;
+    return `<div class="banner">
+      <div class="banner-text"><b>Signed in${si.name ? ` as ${esc(si.name)}` : ""}.</b> RustDesk has to restart to use it, which closes your ${n} open session${n === 1 ? "" : "s"}.</div>
+      <div class="banner-actions"><button class="primary" data-signin-finish>Restart RustDesk now</button><button class="ghost" data-signin-later>Later</button></div>
+    </div>`;
+  }
+  if (si.state === "error") {
+    return `<div class="banner">
+      <div class="banner-text"><b>Sign-in didn't work.</b></div>
+      <div class="err">${esc(si.error ?? "")}</div>
+      <div class="banner-actions">${providerButtons()}</div>
+    </div>`;
+  }
+  if (s.public_server && s.rustdesk && !s.account.signed_in && si.state === "idle") {
+    return `<div class="banner">
+      <div class="banner-text"><b>Sign in to RustDesk</b> (free). RustDesk's public server only connects signed-in users. Your browser opens for the sign-in.</div>
+      <div class="banner-actions">${providerButtons()}</div>
     </div>`;
   }
   return "";
@@ -258,6 +293,17 @@ function renderSettings(): string {
       <label>Monitor</label>
       <select name="monitor">${mons.map((m, i) => `<option value="${i}" ${i === s.monitor ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
       <label>Status poll (s)</label><input name="poll_secs" type="number" min="5" max="600" value="${s.poll_secs}" />
+      <h4>RustDesk account</h4>
+      <label>Status</label>
+      <div class="account">${
+        state!.account.signed_in
+          ? `Signed in${state!.account.name ? ` as <b>${esc(state!.account.name)}</b>` : ""} <button type="button" class="ghost" data-signout>Sign out</button>`
+          : state!.signin.state === "restart"
+            ? `Signed in; <button type="button" class="primary" data-signin-finish>Restart RustDesk to finish</button>`
+            : `Not signed in ${providerButtons().replaceAll("<button", '<button type="button"')}`
+      }</div>
+      <label>RustDesk app</label>
+      <div class="account"><button type="button" data-open-rd ${state!.rustdesk ? "" : "disabled"}>Open RustDesk</button></div>
       <h4>RustDesk server</h4>
       <label>ID server</label><input name="id_server" value="${esc(s.id_server)}" placeholder="empty = public server" />
       <label>Relay server</label><input name="relay_server" value="${esc(s.relay_server)}" placeholder="empty = default" />
@@ -331,10 +377,8 @@ function syncTiles() {
 }
 
 async function refresh() {
-  const prev = state;
   state = await invoke<AppState>("get_state");
-  // A download just finished successfully: suggest the one-time RustDesk sign-in.
-  if (prev?.rd_download && !state.rd_download && state.rustdesk && !state.rd_error) rdJustInstalled = true;
+  if (state.signin.state !== "restart") signinLater = false;
   render();
 }
 
@@ -398,11 +442,19 @@ async function saveSettings() {
 
 panel.addEventListener("click", (ev) => {
   const t = ev.target as HTMLElement;
-  const rd = t.closest<HTMLElement>("[data-get-rd],[data-open-rd],[data-dismiss-rd]");
+  const rd = t.closest<HTMLElement>(
+    "[data-get-rd],[data-open-rd],[data-signin],[data-signin-reopen],[data-signin-cancel],[data-signin-finish],[data-signin-later],[data-signout]",
+  );
   if (rd) {
+    const fail = (e: unknown) => { flash = String(e); render(); };
     if (rd.matches("[data-get-rd]")) invoke("get_rustdesk");
-    else if (rd.matches("[data-open-rd]")) { rdJustInstalled = false; invoke("open_rustdesk").catch((e) => { flash = String(e); render(); }); }
-    else { rdJustInstalled = false; render(); }
+    else if (rd.matches("[data-open-rd]")) invoke("open_rustdesk").catch(fail);
+    else if (rd.dataset.signin) invoke("signin_start", { op: rd.dataset.signin }).catch(fail);
+    else if (rd.matches("[data-signin-reopen]")) invoke("signin_reopen").catch(fail);
+    else if (rd.matches("[data-signin-cancel]")) invoke("signin_cancel");
+    else if (rd.matches("[data-signin-finish]")) invoke("signin_finish");
+    else if (rd.matches("[data-signin-later]")) { signinLater = true; render(); }
+    else if (rd.matches("[data-signout]")) invoke("sign_out");
     return;
   }
   const el = t.closest<HTMLElement>("[data-pw],[data-pw-save],[data-pw-clear],[data-connect],[data-settings],[data-edit],[data-reload],[data-save],[data-cancel]");

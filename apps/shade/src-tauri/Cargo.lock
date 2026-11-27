@@ -781,6 +781,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-global-shortcut",
  "tauri-plugin-single-instance",
+ "toml 0.8.2",
  "ureq",
  "windows",
 ]
