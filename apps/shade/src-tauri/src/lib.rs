@@ -17,6 +17,7 @@ mod online;
 mod preview;
 mod rustdesk_get;
 mod signin;
+pub mod cli;
 
 use config::{Device, Settings};
 use serde::Serialize;
@@ -280,6 +281,14 @@ fn hover_loop(app: AppHandle) {
 
 fn poll_loop(app: AppHandle, rx: Receiver<()>) {
     loop {
+        // Fill in blank device names/types from what RustDesk has learned (e.g. after a
+        // first connection), then reload the list if anything changed.
+        let settings = app.state::<Arc<AppState>>().inner.lock().unwrap().settings.clone();
+        if let Ok(true) = config::refresh_auto(&settings) {
+            if let Ok(d) = config::load_devices(&settings) {
+                app.state::<Arc<AppState>>().inner.lock().unwrap().devices = d;
+            }
+        }
         let (server, ids, every) = {
             let st = app.state::<Arc<AppState>>();
             let s = st.inner.lock().unwrap();
@@ -318,6 +327,8 @@ fn poll_loop(app: AppHandle, rx: Receiver<()>) {
 
 fn reload_devices_inner(app: &AppHandle) {
     let st = app.state::<Arc<AppState>>();
+    let settings = st.inner.lock().unwrap().settings.clone();
+    let _ = config::refresh_auto(&settings);
     let mut s = st.inner.lock().unwrap();
     match config::load_devices(&s.settings) {
         Ok(d) => {
@@ -540,6 +551,58 @@ fn connect(app: AppHandle, state: State, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Add or edit a device; shared by the shade's form and `deskshade-cli add`.
+/// - `original_id`: the device being edited (None to add).
+/// - `password`: Some(non-empty) saves it; Some("") or None keeps whatever is saved. A saved
+///   password follows the device if its ID changes.
+pub(crate) fn save_device(
+    settings: &Settings,
+    original_id: Option<&str>,
+    device: Device,
+    password: Option<&str>,
+) -> Result<Device, String> {
+    let saved = config::upsert_device(settings, original_id, device)?;
+    if let Some(old) = original_id.filter(|old| *old != saved.rustdesk_id) {
+        if let Some(pw) = creds::get(old) {
+            creds::set(&saved.rustdesk_id, &pw)?;
+        }
+        creds::clear(old)?;
+    }
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        creds::set(&saved.rustdesk_id, pw)?;
+    }
+    Ok(saved)
+}
+
+/// Remove a device and its saved password; shared by the shade and `deskshade-cli remove`.
+pub(crate) fn delete_device(settings: &Settings, id: &str) -> Result<Device, String> {
+    let d = config::remove_device(settings, id)?;
+    creds::clear(id)?;
+    Ok(d)
+}
+
+#[tauri::command]
+fn device_save(
+    app: AppHandle,
+    state: State,
+    original_id: Option<String>,
+    device: Device,
+    password: Option<String>,
+) -> Result<(), String> {
+    let settings = state.inner.lock().unwrap().settings.clone();
+    save_device(&settings, original_id.as_deref(), device, password.as_deref())?;
+    reload_devices_inner(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn device_delete(app: AppHandle, state: State, id: String) -> Result<(), String> {
+    let settings = state.inner.lock().unwrap().settings.clone();
+    delete_device(&settings, &id)?;
+    reload_devices_inner(&app);
+    Ok(())
+}
+
 #[tauri::command]
 fn set_password(app: AppHandle, id: String, password: String) -> Result<(), String> {
     creds::set(&id, &password)?;
@@ -623,6 +686,25 @@ fn pin(app: AppHandle, state: State) {
 
 // ---------- entry points ----------
 
+/// Window commands from `deskshade-cli` (or a second launch of DeskShade), passed as arguments:
+/// `--show`, `--hide`, `--toggle`, `--settings`, `--reload`. A second launch with no command
+/// opens the shade; a first launch with no command just starts collapsed.
+fn handle_instance_args(app: &AppHandle, args: &[String], second_launch: bool) {
+    let has = |f: &str| args.iter().skip(1).any(|a| a == f);
+    if has("--hide") {
+        set_mode(app, Mode::Collapsed);
+    } else if has("--toggle") {
+        toggle(app);
+    } else if has("--settings") {
+        set_mode(app, Mode::Expanded { pinned: true });
+        let _ = app.emit("shade://settings", ());
+    } else if has("--reload") {
+        reload_devices_inner(app);
+    } else if has("--show") || second_launch {
+        set_mode(app, Mode::Expanded { pinned: true });
+    }
+}
+
 pub fn cli_get_rustdesk() -> i32 {
     let mut shown = 0u64;
     match rustdesk_get::download(|done, total| {
@@ -693,8 +775,8 @@ pub fn run() {
     });
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            set_mode(app, Mode::Expanded { pinned: true });
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            handle_instance_args(app, &args, true);
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -719,6 +801,8 @@ pub fn run() {
             tiles_sync,
             get_rustdesk,
             open_rustdesk,
+            device_save,
+            device_delete,
             signin_start,
             signin_finish,
             signin_reopen,
@@ -747,7 +831,7 @@ pub fn run() {
 
             // Tray
             let open = MenuItem::with_id(app, "open", "Open shade", true, None::<&str>)?;
-            let edit = MenuItem::with_id(app, "edit", "Edit devices…", true, None::<&str>)?;
+            let edit = MenuItem::with_id(app, "edit", "Add device…", true, None::<&str>)?;
             let reload = MenuItem::with_id(app, "reload", "Reload devices", true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
             let rustdesk = MenuItem::with_id(app, "rustdesk", "Open RustDesk", true, None::<&str>)?;
@@ -766,8 +850,8 @@ pub fn run() {
                         let _ = app.emit("shade://settings", ());
                     }
                     "edit" => {
-                        let st = app.state::<Arc<AppState>>();
-                        let _ = open_devices_file(st);
+                        set_mode(app, Mode::Expanded { pinned: true });
+                        let _ = app.emit("shade://add-device", ());
                     }
                     "reload" => reload_devices_inner(app),
                     "rustdesk" => {
@@ -793,6 +877,10 @@ pub fn run() {
                 place(&w, monitor, COLLAPSED);
                 let _ = w.show();
             }
+
+            // Started by `deskshade-cli open` etc. while DeskShade wasn't running.
+            let args: Vec<String> = std::env::args().collect();
+            handle_instance_args(&handle, &args, false);
 
             let h = handle.clone();
             std::thread::spawn(move || hover_loop(h));

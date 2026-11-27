@@ -18,21 +18,31 @@ Click a device to connect. Click a thumbnail to jump to that session.
 3. **Start DeskShade.** A small pill appears at the top centre of your screen, and an icon appears in the tray.
 4. **Get RustDesk for this PC:** you don't need to install RustDesk on this PC yourself. If it isn't already installed, the shade shows **Get RustDesk**. One click downloads RustDesk's official build from its GitHub releases, verifies its checksum and code signature, and keeps it in DeskShade's folder. No installer or admin rights needed. If RustDesk is already installed, DeskShade uses that copy instead.
    - **If you use RustDesk's public servers,** sign in to RustDesk once (free) straight from the shade: click **Google**, **GitHub** or **Microsoft** and finish in your browser. DeskShade saves the sign-in for RustDesk. RustDesk's public server refuses connections from clients that aren't signed in. You don't need this with your own server. You can sign out under Settings → RustDesk account.
-5. **Add your devices:** open the shade and click the ✎ icon to edit `devices.json`, then save it and click ⟳:
-   ```json
-   { "devices": [
-     { "name": "Office PC",   "rustdesk_id": "123456789", "os": "windows", "icon": "desktop", "tags": ["work"] },
-     { "name": "Home server", "rustdesk_id": "987654321", "os": "linux",   "icon": "server",  "tags": ["home"] }
-   ] }
-   ```
-   The file lives in `%APPDATA%\DeskShade\devices.json`. Icons can be `desktop`, `laptop` or `server`.
-6. **Optional: save passwords.** Click the 🔑 on a device. Passwords go into **Windows Credential Manager**, never into `devices.json`. Without one, RustDesk asks each time.
+5. **Add your devices:** open the shade and click **+**. Only the **RustDesk ID** is required; you'll find it in RustDesk on that computer.
+   - **Auto-fill:** leave Name, Type and System on *Auto* and DeskShade fills them in from the computer itself, using what RustDesk learns on your first connection.
+   - **Password:** optional. It goes into **Windows Credential Manager**, never into a file. Without one, RustDesk asks each time.
+   - **Editing:** the ✎ on any device edits or deletes it.
+6. **Prefer files?** The list lives in `%APPDATA%\DeskShade\devices.json` (Settings → Paths → open file).
 7. **Use it:**
    - Hover the pill or press the hotkey (default **Ctrl+Alt+Space**) to open the shade.
    - Click a device to connect.
    - Open sessions appear as live tiles; click one to switch to it.
    - **Esc** or a click outside closes the shade.
 8. **Settings** (⚙): hotkey, which monitor, and your own RustDesk server (ID server, relay, key). Leave the server fields empty to use the public servers.
+
+## Command line
+
+DeskShade installs `deskshade-cli.exe` next to the app. Run `deskshade-cli add-to-path` once from its folder (`%LOCALAPPDATA%\DeskShade`), then open a new terminal:
+
+```powershell
+deskshade-cli list                      # devices, online status, open sessions
+deskshade-cli add 123456789             # name/type/system fill in automatically
+deskshade-cli add 987654321 "Home Server" --type server --password
+deskshade-cli connect "home"            # by name, ID, or a unique part of the name
+deskshade-cli toggle                    # show/hide the shade (also: open, close, settings)
+deskshade-cli status --json             # scriptable output: list, sessions and status take --json
+deskshade-cli help                      # everything else: remove, set-password, get-rustdesk…
+```
 
 ## Build from source
 

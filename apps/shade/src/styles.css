@@ -179,6 +179,14 @@ kbd { font: inherit; padding: 0 4px; border: 1px solid var(--line); border-radiu
 .banner-text { line-height: 1.45; color: var(--text); font-size: 12.5px; }
 .banner > button { align-self: flex-start; }
 .banner-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+/* Segmented picker (device type, system) */
+.seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.seg button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; font-size: 12.5px; color: var(--muted); }
+.seg button svg { width: 14px; height: 14px; }
+.seg button.on { color: var(--text); border-color: var(--accent); background: rgba(79, 140, 255, 0.14); }
+button.primary svg { width: 14px; height: 14px; vertical-align: -2px; }
+.actions .spacer { flex: 1; }
+.hint a { color: var(--muted); }
 .form label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
 .form label.check input { width: auto; }
 .account { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--muted); }
@@ -188,7 +196,7 @@ button[disabled] { opacity: 0.45; cursor: default; }
 .bar-fill { height: 100%; background: var(--accent); transition: width 150ms linear; }
 
 /* ---------- settings ---------- */
-.form { display: grid; grid-template-columns: 112px 1fr; gap: 8px 10px; align-items: center; padding: 4px; }
+.form { display: grid; grid-template-columns: 92px 1fr; gap: 8px 10px; align-items: center; padding: 4px; }
 .form label { color: var(--muted); }
 .form .hint { grid-column: 2; color: var(--faint); font-size: 11px; margin-top: -4px; }
 .form h4 { grid-column: 1 / -1; margin: 8px 0 0; font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--faint); }

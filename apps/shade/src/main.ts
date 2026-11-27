@@ -12,6 +12,8 @@ interface Device {
   status: Online;
   has_password: boolean;
   session: boolean;
+  /** Fields left blank by the user and filled in from the machine ("name", "os", "icon"). */
+  auto?: string[];
 }
 
 interface Settings {
@@ -52,10 +54,14 @@ const pillDots = document.getElementById("pill-dots")!;
 const panel = document.getElementById("panel")!;
 
 let state: AppState | null = null;
-let view: "list" | "settings" = "list";
+let view: "list" | "settings" | "device" = "list";
 let query = "";
 let selected = 0;
-let pwFor: string | null = null;
+/** Device form: the device being edited (null = adding), its in-progress values, and whether
+ *  Delete has been clicked once (it needs a second click to confirm). */
+let editing: Device | null = null;
+let draft = { name: "", rustdesk_id: "", os: "", icon: "", tags: "", password: "" };
+let confirmDelete = false;
 let busy: string | null = null;
 let flash: string | null = null;
 /** The user chose "Later" for a sign-in that needs RustDesk to restart. */
@@ -83,6 +89,7 @@ const I = {
   edit: '<svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
   key: '<svg viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4.5"/><path d="m10.7 12.3 9.3-9.3M17 6l3 3M15 8l2 2"/></svg>',
   lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
 };
 
 const esc = (s: string) =>
@@ -230,14 +237,6 @@ function renderList(): string {
       const sub = [s.settings.hide_ids ? "" : d.rustdesk_id, d.os, ...d.tags.map((t) => `<span class="tag">#${esc(t)}</span>`)]
         .filter(Boolean)
         .join(" · ");
-      const pw =
-        pwFor === d.rustdesk_id
-          ? `<div class="pw" data-pw-row>
-               <input type="password" placeholder="RustDesk password for ${esc(d.name)}" data-pw-input autocomplete="off" />
-               <button class="primary" data-pw-save="${esc(d.rustdesk_id)}">Save</button>
-               ${d.has_password ? `<button class="danger" data-pw-clear="${esc(d.rustdesk_id)}">Remove</button>` : ""}
-             </div>`
-          : "";
       return `
         <div class="cell">
         <div class="row ${i === selected ? "sel" : ""} ${busy === d.rustdesk_id ? "busy" : ""}" data-connect="${esc(d.rustdesk_id)}" data-idx="${i}">
@@ -248,8 +247,8 @@ function renderList(): string {
             <div class="sub">${busy === d.rustdesk_id ? "Opening RustDesk…" : sub}</div>
           </div>
           <span class="lock ${d.has_password ? "" : "off"}" title="${d.has_password ? "Password stored in Credential Manager" : "No stored password: RustDesk will ask"}">${I.lock}</span>
-          <button class="icon ghost act" title="Set password" data-pw="${esc(d.rustdesk_id)}">${I.key}</button>
-        </div>${pw}
+          <button class="icon ghost act" title="Edit device" data-edit-device="${esc(d.rustdesk_id)}">${I.edit}</button>
+        </div>
         </div>`;
     })
     .join("");
@@ -261,7 +260,7 @@ function renderList(): string {
 
   const empty =
     s.devices.length === 0
-      ? `<div class="empty">No devices yet.<br/>Add them to <b>devices.json</b>.<br/><br/><button data-edit>Edit devices file</button></div>`
+      ? `<div class="empty">No devices yet. Add the computers you control with RustDesk.<br/><br/><button class="primary" data-add>${I.plus} Add a device</button></div>`
       : devs.length === 0
         ? `<div class="empty">No device matches “${esc(query)}”.</div>`
         : "";
@@ -273,7 +272,7 @@ function renderList(): string {
       <span class="count">${online}/${s.devices.length} online${s.sessions.length ? ` · ${s.sessions.length} open` : ""}</span>
       <span class="spacer"></span>
       <button class="icon ghost" title="Refresh devices and status" data-reload>${I.refresh}</button>
-      <button class="icon ghost" title="Edit devices.json" data-edit>${I.edit}</button>
+      <button class="icon ghost" title="Add a device" data-add>${I.plus}</button>
       <button class="icon ghost" title="Settings" data-settings>${I.gear}</button>
     </div>
     ${renderRustDeskBanner()}
@@ -281,6 +280,101 @@ function renderList(): string {
     ${s.devices.length > 4 ? `<input class="search" placeholder="Filter devices…" value="${esc(query)}" data-search />` : ""}
     <div class="list">${rows}${empty}</div>
     ${errors}`;
+}
+
+// "" = Auto: filled in from the machine itself.
+const TYPES: [string, string][] = [["", "Auto"], ["desktop", "Desktop"], ["laptop", "Laptop"], ["server", "Server"]];
+const OSES: [string, string][] = [["", "Auto"], ["windows", "Windows"], ["linux", "Linux"], ["macos", "macOS"], ["other", "Other"]];
+const isAuto = (d: Device | null, f: string) => !!d?.auto?.includes(f);
+
+function startDeviceForm(d: Device | null) {
+  editing = d;
+  confirmDelete = false;
+  flash = null;
+  draft = d
+    ? {
+        name: isAuto(d, "name") ? "" : d.name,
+        rustdesk_id: d.rustdesk_id,
+        os: isAuto(d, "os") ? "" : d.os,
+        icon: isAuto(d, "icon") ? "" : d.icon,
+        tags: d.tags.join(", "),
+        password: "",
+      }
+    : { name: "", rustdesk_id: "", os: "", icon: "", tags: "", password: "" };
+  view = "device";
+  render();
+  panel.querySelector<HTMLInputElement>(d ? "[data-draft=name]" : "[data-draft=rustdesk_id]")?.focus();
+}
+
+/** Add or edit a device. Values live in `draft`, so a background refresh never wipes typing. */
+function renderDevice(): string {
+  const d = draft;
+  const pwHint = editing?.has_password
+    ? "A password is saved. Leave empty to keep it."
+    : "Optional. Without one, RustDesk asks each time.";
+  const autoName = isAuto(editing, "name") && editing && !editing.name.startsWith("Device ") ? editing.name : "";
+  const label = (list: [string, string][], v: string | undefined) => list.find(([k]) => k === v)?.[1] ?? "";
+  const autoNow = (f: "os" | "icon", list: [string, string][]) =>
+    isAuto(editing, f) && editing?.[f] ? ` (now ${label(list, editing[f])})` : "";
+  return `
+    <div class="head"><span class="title">${editing ? "Edit device" : "Add a device"}</span></div>
+    <div class="form">
+      <label>RustDesk ID</label><input data-draft="rustdesk_id" value="${esc(d.rustdesk_id)}" placeholder="e.g. 123 456 789" inputmode="numeric" autocomplete="off" />
+      <div class="hint">Shown in RustDesk on that computer, under "Your Desktop" → ID. This is the only field you need.</div>
+      <label>Name</label><input data-draft="name" value="${esc(d.name)}" placeholder="${autoName ? `Auto: ${esc(autoName)}` : "Auto: the computer's own name"}" maxlength="60" />
+      <label>Type</label>
+      <div class="seg">${TYPES.map(([v, l]) => `<button type="button" class="${d.icon === v ? "on" : ""}" data-pick-icon="${v}">${ICONS[v] ?? ""} ${l}${v === "" ? esc(autoNow("icon", TYPES)) : ""}</button>`).join("")}</div>
+      <label>System</label>
+      <div class="seg">${OSES.map(([v, l]) => `<button type="button" class="${d.os === v ? "on" : ""}" data-pick-os="${v}">${l}${v === "" ? esc(autoNow("os", OSES)) : ""}</button>`).join("")}</div>
+      <div class="hint">Auto fills these in from the computer itself (after your first connection to it) and keeps them up to date.</div>
+      <label>Tags</label><input data-draft="tags" value="${esc(d.tags)}" placeholder="e.g. work, home (optional)" />
+      <label>Password</label><input data-draft="password" type="password" value="${esc(d.password)}" placeholder="${editing?.has_password ? "•••••••• (saved)" : "optional"}" autocomplete="new-password" />
+      <div class="hint">${pwHint} Stored in Windows Credential Manager, never in a file.</div>
+    </div>
+    ${flash ? `<div class="err">${esc(flash)}</div>` : ""}
+    <div class="actions">
+      ${editing ? `<button class="danger ghost" data-dev-delete>${confirmDelete ? "Click again to delete" : "Delete"}</button><span class="spacer"></span>` : ""}
+      <button class="ghost" data-cancel>Cancel</button>
+      <button class="primary" data-dev-save>${editing ? "Save" : "Add device"}</button>
+    </div>`;
+}
+
+async function saveDevice() {
+  const device = {
+    name: draft.name,
+    rustdesk_id: draft.rustdesk_id,
+    os: draft.os,
+    icon: draft.icon,
+    tags: draft.tags.split(",").map((t) => t.trim()).filter(Boolean),
+  };
+  try {
+    await invoke("device_save", { originalId: editing?.rustdesk_id ?? null, device, password: draft.password || null });
+    draft.password = "";
+    flash = null;
+    view = "list";
+    editing = null;
+  } catch (e) {
+    flash = String(e);
+  }
+  refresh();
+}
+
+async function deleteDevice() {
+  if (!editing) return;
+  if (!confirmDelete) {
+    confirmDelete = true;
+    render();
+    return;
+  }
+  try {
+    await invoke("device_delete", { id: editing.rustdesk_id });
+    view = "list";
+    editing = null;
+    flash = null;
+  } catch (e) {
+    flash = String(e);
+  }
+  refresh();
 }
 
 function renderSettings(): string {
@@ -315,7 +409,7 @@ function renderSettings(): string {
       <h4>Paths</h4>
       <label>RustDesk.exe</label><input name="rustdesk_path" value="${esc(s.rustdesk_path)}" placeholder="C:\\Program Files\\RustDesk\\RustDesk.exe" />
       <label>Devices file</label><input name="devices_path" value="${esc(s.devices_path)}" placeholder="default" />
-      <div class="hint path">${esc(state!.devices_path)}</div>
+      <div class="hint path">${esc(state!.devices_path)} · <a href="#" data-edit>open file</a></div>
     </form>
     ${flash ? `<div class="err">${esc(flash)}</div>` : ""}
     <div class="actions">
@@ -333,13 +427,15 @@ function render() {
   const focused = document.activeElement as HTMLInputElement | null;
   const refocus = focused?.matches?.("[data-search]") ? focused.selectionStart : null;
   panel.style.width = `${view === "list" ? tileLayout(state.sessions.length).panelW : PANEL_MIN_W}px`;
-  panel.innerHTML = view === "settings" ? renderSettings() : renderList();
-  if (refocus !== null) {
-    const el = panel.querySelector<HTMLInputElement>("[data-search]");
+  // Keep focus (and the caret) in whichever field had it across re-renders.
+  const focusKey = focused?.dataset?.draft ?? (refocus !== null ? "search" : null);
+  const caret = focused?.selectionStart ?? null;
+  panel.innerHTML = view === "settings" ? renderSettings() : view === "device" ? renderDevice() : renderList();
+  if (focusKey) {
+    const el = panel.querySelector<HTMLInputElement>(focusKey === "search" ? "[data-search]" : `[data-draft="${focusKey}"]`);
     el?.focus();
-    el?.setSelectionRange(refocus, refocus);
+    if (caret !== null && el?.type !== "password") el?.setSelectionRange(caret, caret);
   }
-  panel.querySelector<HTMLInputElement>("[data-pw-input]")?.focus();
   reportSize();
   syncTiles();
 }
@@ -404,19 +500,6 @@ async function connect(id: string) {
   }
 }
 
-async function savePassword(id: string) {
-  const input = panel.querySelector<HTMLInputElement>("[data-pw-input]");
-  const password = input?.value ?? "";
-  if (input) input.value = "";
-  try {
-    await invoke("set_password", { id, password });
-    pwFor = null;
-  } catch (e) {
-    flash = String(e);
-  }
-  refresh();
-}
-
 async function saveSettings() {
   const form = panel.querySelector<HTMLFormElement>("[data-form]")!;
   const f = new FormData(form);
@@ -461,25 +544,35 @@ panel.addEventListener("click", (ev) => {
     else if (rd.matches("[data-signout]")) invoke("sign_out");
     return;
   }
-  const el = t.closest<HTMLElement>("[data-pw],[data-pw-save],[data-pw-clear],[data-connect],[data-settings],[data-edit],[data-reload],[data-save],[data-cancel]");
-  if (!el || (t.closest("[data-pw-row]") && !el.matches("[data-pw-save],[data-pw-clear]"))) return;
-  if (el.dataset.pw !== undefined) {
-    ev.stopPropagation();
-    pwFor = pwFor === el.dataset.pw ? null : el.dataset.pw!;
-    render();
-  } else if (el.dataset.pwSave) savePassword(el.dataset.pwSave);
-  else if (el.dataset.pwClear) {
-    invoke("set_password", { id: el.dataset.pwClear, password: "" }).then(() => { pwFor = null; refresh(); });
-  } else if (el.dataset.connect) connect(el.dataset.connect);
+  const el = t.closest<HTMLElement>(
+    "[data-edit-device],[data-add],[data-dev-save],[data-dev-delete],[data-pick-icon],[data-pick-os],[data-connect],[data-settings],[data-edit],[data-reload],[data-save],[data-cancel]",
+  );
+  if (!el) return;
+  if (el.dataset.editDevice) {
+    ev.stopPropagation(); // the pencil sits inside the row, which would connect
+    const d = state?.devices.find((x) => x.rustdesk_id === el.dataset.editDevice);
+    if (d) startDeviceForm(d);
+  } else if (el.matches("[data-add]")) startDeviceForm(null);
+  else if (el.matches("[data-dev-save]")) saveDevice();
+  else if (el.matches("[data-dev-delete]")) deleteDevice();
+  else if (el.dataset.pickIcon !== undefined) { draft.icon = el.dataset.pickIcon; render(); }
+  else if (el.dataset.pickOs !== undefined) { draft.os = el.dataset.pickOs; render(); }
+  else if (el.dataset.connect) connect(el.dataset.connect);
   else if (el.matches("[data-settings]")) { view = "settings"; flash = null; render(); }
-  else if (el.matches("[data-edit]")) invoke("open_devices_file").catch((e) => { flash = String(e); render(); });
+  else if (el.matches("[data-edit]")) { ev.preventDefault(); invoke("open_devices_file").catch((e) => { flash = String(e); render(); }); }
   else if (el.matches("[data-reload]")) invoke("reload_devices");
   else if (el.matches("[data-save]")) saveSettings();
-  else if (el.matches("[data-cancel]")) { view = "list"; flash = null; render(); }
+  else if (el.matches("[data-cancel]")) { view = "list"; editing = null; flash = null; render(); }
 });
 
 panel.addEventListener("input", (ev) => {
   const t = ev.target as HTMLInputElement;
+  const key = t.dataset.draft as keyof typeof draft | undefined;
+  if (key) {
+    draft[key] = t.value;
+    confirmDelete = false;
+    return;
+  }
   if (t.matches("[data-search]")) {
     query = t.value;
     selected = 0;
@@ -487,9 +580,8 @@ panel.addEventListener("input", (ev) => {
   }
 });
 
-// Keep tiles and LIVE badges current while open (sessions opened or closed elsewhere). Skipped
-// while typing a password, because a re-render would wipe the field.
-setInterval(() => { if (state?.expanded && view === "list" && !pwFor) refresh(); }, 2000);
+// Keep tiles and LIVE badges current while the list is open (sessions opened or closed elsewhere).
+setInterval(() => { if (state?.expanded && view === "list") refresh(); }, 2000);
 
 // Any interaction pins the panel open until Esc or a click outside.
 panel.addEventListener("pointerdown", () => invoke("pin"));
@@ -499,14 +591,12 @@ window.addEventListener("keydown", (ev) => {
   invoke("pin");
   if (ev.key === "Escape") {
     ev.preventDefault();
-    if (pwFor) { pwFor = null; render(); }
-    else if (view === "settings") { view = "list"; render(); }
+    if (view !== "list") { view = "list"; editing = null; flash = null; render(); }
     else invoke("collapse");
     return;
   }
-  const inPw = (ev.target as HTMLElement).matches?.("[data-pw-input]");
-  if (inPw && ev.key === "Enter") { ev.preventDefault(); savePassword(pwFor!); return; }
-  if (view !== "list" || inPw) return;
+  if (view === "device" && ev.key === "Enter") { ev.preventDefault(); saveDevice(); return; }
+  if (view !== "list") return;
   const devs = filtered();
   if (ev.key === "ArrowDown") { selected = Math.min(devs.length - 1, selected + 1); render(); ev.preventDefault(); }
   else if (ev.key === "ArrowUp") { selected = Math.max(0, selected - 1); render(); ev.preventDefault(); }
@@ -515,10 +605,11 @@ window.addEventListener("keydown", (ev) => {
 
 listen<boolean>("shade://mode", (e) => {
   if (state) state.expanded = e.payload;
-  if (!e.payload) { pwFor = null; view = "list"; query = ""; flash = null; lastSize = ""; tilesKey = ""; }
+  if (!e.payload) { editing = null; view = "list"; query = ""; flash = null; lastSize = ""; tilesKey = ""; }
   refresh();
 });
 listen("shade://changed", () => refresh());
 listen("shade://settings", () => { view = "settings"; refresh(); });
+listen("shade://add-device", () => { refresh().then(() => startDeviceForm(null)); });
 
 refresh();

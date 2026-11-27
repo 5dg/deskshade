@@ -1,10 +1,12 @@
 [package]
 name = "deskshade"
-version = "0.2.2"
+version = "0.3.0"
 description = "DeskShade: a top-of-screen shade for your RustDesk devices"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
+# Two binaries: the app (src/main.rs) and the console CLI (src/bin/deskshade-cli.rs).
+default-run = "deskshade"
 
 [lib]
 name = "deskshade_lib"
@@ -25,6 +27,8 @@ ureq = { version = "2", features = ["json"] }
 sha2 = "0.10"
 # Editing RustDesk_local.toml when signing in to RustDesk (signin.rs).
 toml = "0.8"
+# Hidden password prompt in deskshade-cli (cli.rs).
+rpassword = "7"
 
 [target.'cfg(windows)'.dependencies]
 # Same major as Tauri's own, so it's built once. Used for DWM live thumbnails (preview.rs).

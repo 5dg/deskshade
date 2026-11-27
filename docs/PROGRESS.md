@@ -34,7 +34,14 @@ Done and checked by hand (1920×1080 at 150%):
   - The global hotkey (default `Ctrl+Alt+Space`, configurable) toggles it and focuses it.
   - Escape, or a click outside, closes it.
   - The tray menu has Open, Settings, Open RustDesk, Edit devices, Reload and Quit.
-- **Devices:** loaded from `%APPDATA%\DeskShade\devices.json`, which is created from `devices.example.json` on first run.
+- **Devices:** managed in the shade (the **+** form, and ✎ to edit or delete) or from the CLI.
+  - Only the RustDesk ID is required. A blank name, type or system is filled in from RustDesk's record of the machine (`peers\<ID>.toml` `[info] hostname/platform`, written after the first connection) and kept up to date. Typed values are never overwritten.
+  - The list is stored in `%APPDATA%\DeskShade\devices.json`, which starts empty.
+  - Tested: adding a known machine by ID alone filled in its real name and OS; an unknown one got a placeholder name.
+- **Command line:** `deskshade-cli` (a console exe shipped next to the app):
+  - commands: `list`, `sessions`, `status` (each with `--json`), `connect`, `add`, `remove`, `set-password`, `clear-password`, `get-rustdesk` and `add-to-path`;
+  - `open`, `close`, `toggle`, `settings` and `reload` drive the running shade through its single-instance hook.
+  - Tested against the running app.
 - **Online status:** the shade speaks RustDesk's `OnlineRequest` protocol directly to the ID server.
 - **Passwords:** stored in Windows Credential Manager. Set them from the key button, or with `deskshade --set-password <id>` (password on stdin).
 - **Connect:** `RustDesk.exe --connect <id> --password <pw>`. If a session for that device is already open, its window is brought to the front instead.

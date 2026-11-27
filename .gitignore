@@ -15,3 +15,6 @@ build/
 
 # Tauri generated
 apps/shade/src-tauri/gen/
+
+# deskshade-cli sidecar, copied in by scripts/release-shade.ps1
+apps/shade/src-tauri/binaries/
