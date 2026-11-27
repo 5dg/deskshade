@@ -1,0 +1,7 @@
+{
+  "devices": [
+    { "name": "Office PC", "rustdesk_id": "123456789", "os": "windows", "icon": "desktop", "tags": ["work"] },
+    { "name": "Home Server", "rustdesk_id": "987654321", "os": "linux", "icon": "server", "tags": ["home"] },
+    { "name": "Laptop", "rustdesk_id": "555666777", "os": "windows", "icon": "laptop", "tags": ["home"] }
+  ]
+}

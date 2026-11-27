@@ -1,0 +1,191 @@
+:root {
+  /* Opaque: partial alpha in a transparent WebView2 window composites far more see-through than
+     the CSS says. Only the rounded corners rely on window transparency. */
+  --bg: #111319;
+  --bg-raised: rgba(255, 255, 255, 0.045);
+  --bg-hover: rgba(255, 255, 255, 0.08);
+  --line: rgba(255, 255, 255, 0.08);
+  --text: #e8eaf0;
+  --muted: #8b90a0;
+  --faint: #5d6272;
+  --accent: #4f8cff;
+  --online: #3ddc84;
+  --offline: #5d6272;
+  --unknown: #e5a93b;
+  --danger: #ff6b6b;
+  --radius: 16px;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  font-size: 13px;
+  color: var(--text);
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* ---------- collapsed pill ---------- */
+#pill {
+  position: fixed;
+  inset: 0;
+  background: var(--bg);
+  border-radius: 0 0 10px 10px;
+  border: 1px solid var(--line);
+  border-top: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+body.expanded #pill { display: none; }
+#pill-dots { display: flex; gap: 5px; }
+#pill-dots span {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--offline);
+}
+#pill-dots span.online { background: var(--online); box-shadow: 0 0 6px rgba(61, 220, 132, 0.6); }
+#pill-dots span.unknown { background: var(--unknown); }
+#pill-dots .bar { width: 36px; height: 3px; border-radius: 2px; background: rgba(255,255,255,0.25); }
+
+/* ---------- expanded panel ---------- */
+#panel {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-top: none;
+  border-radius: 0 0 var(--radius) var(--radius);
+  padding: 4px 8px 8px;
+  animation: drop 140ms ease-out;
+}
+@keyframes drop {
+  from { transform: translateY(-8px); opacity: 0.4; }
+  to { transform: none; opacity: 1; }
+}
+
+.head { display: flex; align-items: center; gap: 8px; padding: 0 2px 4px; }
+.title { font-weight: 600; letter-spacing: 0.2px; }
+.count { color: var(--muted); font-size: 12px; }
+.spacer { flex: 1; }
+
+button {
+  font: inherit; color: var(--text);
+  background: var(--bg-raised);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+button:hover { background: var(--bg-hover); }
+button.icon { padding: 3px 6px; line-height: 0; }
+button.primary { background: var(--accent); border-color: transparent; color: white; }
+button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+button.ghost:hover { color: var(--text); background: var(--bg-hover); }
+button.danger { color: var(--danger); }
+svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+input, select {
+  font: inherit; color: var(--text);
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 9px;
+  outline: none;
+  width: 100%;
+}
+input:focus, select:focus { border-color: var(--accent); }
+.search { margin-bottom: 6px; }
+
+.list { display: flex; flex-direction: column; gap: 2px; max-height: 470px; overflow-y: auto; }
+.row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.row:hover, .row.sel { background: var(--bg-hover); }
+.row.busy { opacity: 0.6; }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--offline); }
+.dot.online { background: var(--online); box-shadow: 0 0 8px rgba(61, 220, 132, 0.55); }
+.dot.unknown { background: var(--unknown); }
+.glyph { color: var(--muted); flex: none; line-height: 0; }
+.glyph svg { width: 16px; height: 16px; }
+.main { flex: 1; min-width: 0; }
+.name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { color: var(--muted); font-size: 11.5px; margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tag { color: var(--faint); }
+.row .act { opacity: 0; transition: opacity 80ms; }
+.row:hover .act, .row.sel .act { opacity: 1; }
+.lock { color: var(--muted); line-height: 0; }
+.lock.off { color: var(--faint); opacity: 0.5; }
+
+.pw { display: flex; gap: 6px; padding: 4px 8px 10px 34px; }
+.pw input { flex: 1; }
+
+.empty { color: var(--muted); padding: 18px 10px; text-align: center; line-height: 1.5; }
+.foot { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 11px; padding: 8px 4px 0; }
+.err { color: var(--unknown); font-size: 11.5px; padding: 4px 6px; overflow-wrap: anywhere; }
+kbd { font: inherit; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
+
+/* ---------- live session badge + taskbar-style preview ---------- */
+.live {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  vertical-align: 1px;
+  color: #0b1a10;
+  background: var(--online);
+}
+#pill-dots span.live { outline: 1px solid rgba(61, 220, 132, 0.9); outline-offset: 1px; }
+
+/* Session tiles, side by side. Grid columns are set inline by main.ts (tileLayout). */
+.section { display: flex; align-items: baseline; gap: 8px; padding: 4px 4px 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.5px; text-transform: uppercase; color: var(--muted); }
+.section .faint { text-transform: none; letter-spacing: 0; font-weight: 400; }
+.tiles { display: grid; gap: 8px; margin-bottom: 6px; }
+.tile {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #0b0c10;
+  overflow: hidden;
+  cursor: pointer;
+}
+.tile:hover { border-color: rgba(79, 140, 255, 0.7); }
+/* Windows draws the live session over this box (aspect-fit). */
+.tile-frame { width: 100%; aspect-ratio: 16 / 9; background: #000; }
+.tile-cap { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 8px; font-size: 11.5px; }
+.tile-cap .dot { width: 6px; height: 6px; }
+.tile-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.faint { color: var(--faint); font-size: 11px; }
+
+/* The device list flows into columns when the panel is wide. */
+.list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); column-gap: 6px; }
+
+/* ---------- "Get RustDesk" banner ---------- */
+.banner {
+  display: flex; flex-direction: column; gap: 8px;
+  margin: 2px 0 8px; padding: 10px 12px;
+  border: 1px solid rgba(79, 140, 255, 0.35);
+  border-radius: 10px;
+  background: rgba(79, 140, 255, 0.08);
+}
+.banner-text { line-height: 1.45; color: var(--text); font-size: 12.5px; }
+.banner > button { align-self: flex-start; }
+.banner-actions { display: flex; gap: 8px; }
+.bar-track { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.bar-fill { height: 100%; background: var(--accent); transition: width 150ms linear; }
+
+/* ---------- settings ---------- */
+.form { display: grid; grid-template-columns: 112px 1fr; gap: 8px 10px; align-items: center; padding: 4px; }
+.form label { color: var(--muted); }
+.form .hint { grid-column: 2; color: var(--faint); font-size: 11px; margin-top: -4px; }
+.form h4 { grid-column: 1 / -1; margin: 8px 0 0; font-size: 11px; font-weight: 600; letter-spacing: 0.6px; text-transform: uppercase; color: var(--faint); }
+.actions { display: flex; gap: 8px; justify-content: flex-end; padding: 10px 4px 2px; }
+.path { color: var(--faint); font-size: 11px; overflow-wrap: anywhere; }

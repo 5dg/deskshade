@@ -1,0 +1,652 @@
+//! DeskShade: a slim bar at the top-centre of the screen that drops down to list RustDesk devices.
+//!
+//! Behaviour:
+//! - **Collapsed:** a small pill at the top-centre of the chosen monitor. It is always on top,
+//!   borderless and has no taskbar entry.
+//! - **Hovering the pill** for about 120 ms expands it, without taking focus. Moving the cursor
+//!   away collapses it again, unless the panel has been clicked (focused).
+//! - **The global hotkey** (default Ctrl+Alt+Space) toggles the shade and focuses it.
+//! - **Escape, or a click outside** (focus lost), collapses it.
+//!
+//! Hover detection polls the global cursor position, so it works without focus on every OS.
+
+mod config;
+mod creds;
+mod launch;
+mod online;
+mod preview;
+mod rustdesk_get;
+
+use config::{Device, Settings};
+use serde::Serialize;
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WindowEvent};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+const WINDOW: &str = "shade";
+/// Logical sizes. The window is resized physically per monitor scale.
+const COLLAPSED: (f64, f64) = (220.0, 14.0);
+/// The expanded panel's width follows its content (session tiles side by side), within these
+/// bounds and the monitor's width.
+const EXPANDED_W_MIN: f64 = 460.0;
+const EXPANDED_H_MIN: f64 = 120.0;
+/// Margin kept free on each side of the panel when it grows to the monitor's size.
+const SCREEN_MARGIN: f64 = 24.0;
+const HOVER_TICK: Duration = Duration::from_millis(40);
+const HOVER_OPEN_TICKS: u32 = 3; // ~120 ms
+const HOVER_CLOSE_TICKS: u32 = 12; // ~480 ms
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    Collapsed,
+    Expanded { pinned: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Online {
+    Online,
+    Offline,
+    Unknown,
+}
+
+struct Shared {
+    settings: Settings,
+    devices: Vec<Device>,
+    devices_error: Option<String>,
+    status: HashMap<String, Online>,
+    poll_error: Option<String>,
+    last_poll: Option<Instant>,
+    mode: Mode,
+    panel_w: f64,
+    panel_h: f64,
+    hotkey_error: Option<String>,
+    /// RustDesk download in progress: (bytes done, total).
+    rd_download: Option<(u64, u64)>,
+    rd_error: Option<String>,
+}
+
+struct AppState {
+    inner: Mutex<Shared>,
+    poll_tx: Mutex<Sender<()>>,
+}
+
+type State<'a> = tauri::State<'a, Arc<AppState>>;
+
+#[derive(Serialize)]
+struct DeviceDto {
+    #[serde(flatten)]
+    device: Device,
+    status: Online,
+    has_password: bool,
+    /// A RustDesk session window is open for this device, so it can be previewed and focused.
+    session: bool,
+}
+
+#[derive(Serialize)]
+struct StateDto {
+    devices: Vec<DeviceDto>,
+    settings: Settings,
+    monitors: Vec<String>,
+    devices_path: String,
+    devices_error: Option<String>,
+    poll_error: Option<String>,
+    hotkey_error: Option<String>,
+    expanded: bool,
+    /// RustDesk IDs with an open session window, including ones not in devices.json.
+    sessions: Vec<String>,
+    /// Logical size of the monitor the shade is on, so the UI can lay out tiles to fit.
+    screen: (f64, f64),
+    /// The RustDesk exe in use, or None if this PC has none yet (offer "Get RustDesk").
+    rustdesk: Option<String>,
+    rd_download: Option<(u64, u64)>,
+    rd_error: Option<String>,
+}
+
+// ---------- window placement ----------
+
+/// Monitor list for settings: primary first, then the rest in OS order.
+fn monitors(w: &WebviewWindow) -> Vec<tauri::Monitor> {
+    let mut all = w.available_monitors().unwrap_or_default();
+    if let Ok(Some(primary)) = w.primary_monitor() {
+        if let Some(i) = all.iter().position(|m| m.position() == primary.position() && m.size() == primary.size()) {
+            let p = all.remove(i);
+            all.insert(0, p);
+        }
+    }
+    all
+}
+
+/// Logical size of the chosen monitor.
+fn screen_size(w: &WebviewWindow, monitor_idx: usize) -> (f64, f64) {
+    let mons = monitors(w);
+    mons.get(monitor_idx)
+        .or_else(|| mons.first())
+        .map(|m| {
+            let s = m.scale_factor();
+            (m.size().width as f64 / s, m.size().height as f64 / s)
+        })
+        .unwrap_or((1280.0, 720.0))
+}
+
+/// Size and place the window at the top-centre of the chosen monitor, clamped to fit on it.
+fn place(w: &WebviewWindow, monitor_idx: usize, logical: (f64, f64)) {
+    let mons = monitors(w);
+    let Some(m) = mons.get(monitor_idx).or_else(|| mons.first()) else { return };
+    let scale = m.scale_factor();
+    let (mw, mh) = (m.size().width as i32, m.size().height as i32);
+    let max_w = (mw as f64 - 2.0 * SCREEN_MARGIN * scale).max(1.0);
+    let max_h = (mh as f64 - SCREEN_MARGIN * scale).max(1.0);
+    let pw = (logical.0 * scale).round().min(max_w) as u32;
+    let ph = (logical.1 * scale).round().min(max_h) as u32;
+    let (mx, my) = (m.position().x, m.position().y);
+    let x = mx + (mw - pw as i32) / 2;
+    let _ = w.set_size(PhysicalSize::new(pw, ph));
+    let _ = w.set_position(PhysicalPosition::new(x, my));
+}
+
+fn set_mode(app: &AppHandle, mode: Mode) {
+    let Some(w) = app.get_webview_window(WINDOW) else { return };
+    let state = app.state::<Arc<AppState>>();
+    let (monitor, size, changed, poll) = {
+        let mut s = state.inner.lock().unwrap();
+        let was_collapsed = s.mode == Mode::Collapsed;
+        let changed = s.mode != mode;
+        s.mode = mode;
+        let size = match mode {
+            Mode::Collapsed => COLLAPSED,
+            Mode::Expanded { .. } => (s.panel_w, s.panel_h),
+        };
+        // Refresh online dots when opening, at most every 5 s.
+        let poll = was_collapsed
+            && mode != Mode::Collapsed
+            && s.last_poll.map_or(true, |t| t.elapsed() > Duration::from_secs(5));
+        (s.settings.monitor, size, changed, poll)
+    };
+    if mode == Mode::Collapsed {
+        preview::hide_all();
+    }
+    place(&w, monitor, size);
+    if let Mode::Expanded { pinned: true } = mode {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+    if changed {
+        let _ = app.emit("shade://mode", mode != Mode::Collapsed);
+    }
+    if poll {
+        let _ = state.poll_tx.lock().unwrap().send(());
+    }
+}
+
+fn toggle(app: &AppHandle) {
+    let mode = app.state::<Arc<AppState>>().inner.lock().unwrap().mode;
+    match mode {
+        Mode::Collapsed | Mode::Expanded { pinned: false } => set_mode(app, Mode::Expanded { pinned: true }),
+        Mode::Expanded { pinned: true } => set_mode(app, Mode::Collapsed),
+    }
+}
+
+fn hover_loop(app: AppHandle) {
+    let mut inside_ticks = 0u32;
+    let mut outside_ticks = 0u32;
+    loop {
+        std::thread::sleep(HOVER_TICK);
+        let Some(w) = app.get_webview_window(WINDOW) else { continue };
+        let (Ok(cur), Ok(pos), Ok(size)) = (w.cursor_position(), w.outer_position(), w.outer_size()) else {
+            continue;
+        };
+        let inside = cur.x >= pos.x as f64
+            && cur.x < (pos.x + size.width as i32) as f64
+            && cur.y >= pos.y as f64 - 2.0 // the screen's top edge counts as "on the pill"
+            && cur.y < (pos.y + size.height as i32) as f64;
+        if inside {
+            inside_ticks += 1;
+            outside_ticks = 0;
+        } else {
+            outside_ticks += 1;
+            inside_ticks = 0;
+        }
+        let mode = app.state::<Arc<AppState>>().inner.lock().unwrap().mode;
+        match mode {
+            Mode::Collapsed if inside_ticks == HOVER_OPEN_TICKS => {
+                set_mode(&app, Mode::Expanded { pinned: false })
+            }
+            // Only `pinned` (a hotkey, tray, click or keypress in the panel) keeps it open. Window
+            // focus isn't a reliable signal: on Windows, `show()` at startup activates the window.
+            Mode::Expanded { pinned: false } if outside_ticks == HOVER_CLOSE_TICKS => {
+                set_mode(&app, Mode::Collapsed)
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------- online polling ----------
+
+fn poll_loop(app: AppHandle, rx: Receiver<()>) {
+    loop {
+        let (server, ids, every) = {
+            let st = app.state::<Arc<AppState>>();
+            let s = st.inner.lock().unwrap();
+            let ids: Vec<String> = s.devices.iter().map(|d| d.rustdesk_id.clone()).collect();
+            (s.settings.id_server.clone(), ids, Duration::from_secs(s.settings.poll_secs.max(5)))
+        };
+        let result = online::query(&server, &ids, Duration::from_secs(4));
+        {
+            let st = app.state::<Arc<AppState>>();
+            let mut s = st.inner.lock().unwrap();
+            s.last_poll = Some(Instant::now());
+            match result {
+                Ok(states) => {
+                    s.poll_error = None;
+                    for (id, on) in ids.iter().zip(states) {
+                        s.status.insert(id.clone(), if on { Online::Online } else { Online::Offline });
+                    }
+                }
+                Err(e) => {
+                    s.poll_error = Some(e);
+                    for id in &ids {
+                        s.status.insert(id.clone(), Online::Unknown);
+                    }
+                }
+            }
+        }
+        let _ = app.emit("shade://changed", ());
+        // Wait for the interval, or an early wake-up (expand, settings or devices changed).
+        match rx.recv_timeout(every) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        while rx.try_recv().is_ok() {}
+    }
+}
+
+fn reload_devices_inner(app: &AppHandle) {
+    let st = app.state::<Arc<AppState>>();
+    let mut s = st.inner.lock().unwrap();
+    match config::load_devices(&s.settings) {
+        Ok(d) => {
+            s.devices = d;
+            s.devices_error = None;
+        }
+        Err(e) => s.devices_error = Some(e),
+    }
+    let _ = st.poll_tx.lock().unwrap().send(());
+    drop(s);
+    let _ = app.emit("shade://changed", ());
+}
+
+fn register_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let sc: Shortcut = hotkey.parse().map_err(|e| format!("invalid hotkey '{hotkey}': {e}"))?;
+    gs.register(sc).map_err(|e| {
+        let detail = e.to_string();
+        if detail.contains("already registered") {
+            format!("Hotkey {hotkey} is already used by another app. Pick a different one in Settings.")
+        } else {
+            format!("Couldn't register hotkey {hotkey}: {detail}")
+        }
+    })
+}
+
+// ---------- commands ----------
+
+#[tauri::command]
+fn get_state(app: AppHandle, state: State) -> StateDto {
+    let monitors = app
+        .get_webview_window(WINDOW)
+        .map(|w| {
+            monitors(&w)
+                .iter()
+                .enumerate()
+                .map(|(i, m)| {
+                    let name = m.name().cloned().unwrap_or_else(|| format!("Monitor {}", i + 1));
+                    let primary = if i == 0 { " (primary)" } else { "" };
+                    format!("{}: {}x{}{}", name.trim_start_matches(r"\\.\"), m.size().width, m.size().height, primary)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let sessions = preview::open_ids();
+    let monitor = state.inner.lock().unwrap().settings.monitor;
+    let screen = app.get_webview_window(WINDOW).map(|w| screen_size(&w, monitor)).unwrap_or((1280.0, 720.0));
+    let s = state.inner.lock().unwrap();
+    StateDto {
+        devices: s
+            .devices
+            .iter()
+            .map(|d| DeviceDto {
+                status: s.status.get(&d.rustdesk_id).copied().unwrap_or(Online::Unknown),
+                has_password: creds::has(&d.rustdesk_id),
+                session: sessions.contains(&d.rustdesk_id),
+                device: d.clone(),
+            })
+            .collect(),
+        settings: s.settings.clone(),
+        monitors,
+        devices_path: config::devices_path(&s.settings).display().to_string(),
+        devices_error: s.devices_error.clone(),
+        poll_error: s.poll_error.clone(),
+        hotkey_error: s.hotkey_error.clone(),
+        expanded: s.mode != Mode::Collapsed,
+        sessions,
+        screen,
+        rustdesk: launch::find_rustdesk(&s.settings).map(|p| p.display().to_string()),
+        rd_download: s.rd_download,
+        rd_error: s.rd_error.clone(),
+    }
+}
+
+/// Download DeskShade's own portable RustDesk in the background (see rustdesk_get.rs).
+#[tauri::command]
+fn get_rustdesk(app: AppHandle, state: State) {
+    {
+        let mut s = state.inner.lock().unwrap();
+        if s.rd_download.is_some() {
+            return;
+        }
+        s.rd_download = Some((0, 0));
+        s.rd_error = None;
+    }
+    let _ = app.emit("shade://changed", ());
+    std::thread::spawn(move || {
+        let st = app.state::<Arc<AppState>>();
+        let mut last = Instant::now();
+        let result = rustdesk_get::download(|done, total| {
+            st.inner.lock().unwrap().rd_download = Some((done, total));
+            if last.elapsed() > Duration::from_millis(150) {
+                last = Instant::now();
+                let _ = app.emit("shade://changed", ());
+            }
+        });
+        {
+            let mut s = st.inner.lock().unwrap();
+            s.rd_download = None;
+            s.rd_error = result.err();
+        }
+        let _ = app.emit("shade://changed", ());
+    });
+}
+
+#[tauri::command]
+fn open_rustdesk(state: State) -> Result<(), String> {
+    let settings = state.inner.lock().unwrap().settings.clone();
+    launch::open_rustdesk(&settings)
+}
+
+#[tauri::command]
+fn connect(app: AppHandle, state: State, id: String) -> Result<(), String> {
+    // If a session is already open, bring it to the front, like clicking a taskbar preview.
+    if preview::focus(&id) {
+        set_mode(&app, Mode::Collapsed);
+        return Ok(());
+    }
+    let settings = state.inner.lock().unwrap().settings.clone();
+    let pw = creds::get(&id);
+    launch::connect(&settings, &id, pw.as_deref())?;
+    set_mode(&app, Mode::Collapsed);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_password(app: AppHandle, id: String, password: String) -> Result<(), String> {
+    creds::set(&id, &password)?;
+    let _ = app.emit("shade://changed", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State, settings: Settings) -> Result<(), String> {
+    config::save_settings(&settings)?;
+    let hotkey_error = register_hotkey(&app, &settings.hotkey).err();
+    let mode = {
+        let mut s = state.inner.lock().unwrap();
+        s.settings = settings;
+        s.hotkey_error = hotkey_error.clone();
+        s.mode
+    };
+    reload_devices_inner(&app);
+    set_mode(&app, mode); // re-place on the (possibly new) monitor
+    match hotkey_error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+fn reload_devices(app: AppHandle) {
+    reload_devices_inner(&app);
+}
+
+#[tauri::command]
+fn open_devices_file(state: State) -> Result<(), String> {
+    let path = config::devices_path(&state.inner.lock().unwrap().settings);
+    #[cfg(windows)]
+    let r = std::process::Command::new("notepad.exe").arg(&path).spawn();
+    #[cfg(not(windows))]
+    let r = std::process::Command::new("xdg-open").arg(&path).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// The panel reports its laid-out size (logical px). The window follows it; `place` keeps it on screen.
+#[tauri::command]
+fn panel_size(app: AppHandle, state: State, width: f64, height: f64) {
+    let (w, h) = (width.max(EXPANDED_W_MIN), height.max(EXPANDED_H_MIN));
+    let mode = {
+        let mut s = state.inner.lock().unwrap();
+        if (s.panel_w - w).abs() < 1.0 && (s.panel_h - h).abs() < 1.0 {
+            return;
+        }
+        s.panel_w = w;
+        s.panel_h = h;
+        s.mode
+    };
+    if mode != Mode::Collapsed {
+        set_mode(&app, mode);
+    }
+}
+
+/// Show live tiles for these open sessions (rects in physical px, relative to the panel) and drop
+/// any others. Returns the IDs that are live.
+#[tauri::command]
+fn tiles_sync(app: AppHandle, tiles: Vec<preview::Tile>) -> Vec<String> {
+    let Some(w) = app.get_webview_window(WINDOW) else { return vec![] };
+    let Ok(hwnd) = w.hwnd() else { return vec![] };
+    preview::sync(hwnd.0 as isize, &tiles)
+}
+
+#[tauri::command]
+fn collapse(app: AppHandle) {
+    set_mode(&app, Mode::Collapsed);
+}
+
+/// Called when the user clicks or types in the panel: keep it open when the cursor leaves.
+#[tauri::command]
+fn pin(app: AppHandle, state: State) {
+    let mode = state.inner.lock().unwrap().mode;
+    if mode == (Mode::Expanded { pinned: false }) {
+        set_mode(&app, Mode::Expanded { pinned: true });
+    }
+}
+
+// ---------- entry points ----------
+
+pub fn cli_get_rustdesk() -> i32 {
+    let mut shown = 0u64;
+    match rustdesk_get::download(|done, total| {
+        let pct = if total > 0 { done * 100 / total } else { 0 };
+        if pct >= shown + 10 {
+            shown = pct;
+            println!("  {pct}%");
+        }
+    }) {
+        Ok(ver) => {
+            println!("RustDesk {ver} verified (SHA-256 + signature) -> {}", rustdesk_get::managed_exe().display());
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+pub fn cli_set_password(id: Option<&str>) -> i32 {
+    let Some(id) = id.filter(|s| !s.trim().is_empty()) else {
+        eprintln!("usage: deskshade --set-password <rustdesk_id>   (password on stdin)");
+        return 2;
+    };
+    let mut pw = String::new();
+    if std::io::stdin().read_line(&mut pw).is_err() {
+        eprintln!("couldn't read password from stdin");
+        return 1;
+    }
+    match creds::set(id.trim(), pw.trim_end_matches(['\r', '\n'])) {
+        Ok(()) => {
+            println!("stored password for {} in the OS credential store", id.trim());
+            0
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+pub fn run() {
+    let settings = config::load_settings();
+    let (devices, devices_error) = match config::load_devices(&settings) {
+        Ok(d) => (d, None),
+        Err(e) => (vec![], Some(e)),
+    };
+    let (poll_tx, poll_rx) = mpsc::channel();
+    let state = Arc::new(AppState {
+        inner: Mutex::new(Shared {
+            settings,
+            devices,
+            devices_error,
+            status: HashMap::new(),
+            poll_error: None,
+            last_poll: None,
+            mode: Mode::Collapsed,
+            panel_w: EXPANDED_W_MIN,
+            panel_h: 320.0,
+            hotkey_error: None,
+            rd_download: None,
+            rd_error: None,
+        }),
+        poll_tx: Mutex::new(poll_tx),
+    });
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            set_mode(app, Mode::Expanded { pinned: true });
+        }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        toggle(app);
+                    }
+                })
+                .build(),
+        )
+        .manage(state.clone())
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            connect,
+            set_password,
+            save_settings,
+            reload_devices,
+            open_devices_file,
+            panel_size,
+            collapse,
+            pin,
+            tiles_sync,
+            get_rustdesk,
+            open_rustdesk
+        ])
+        .on_window_event(|window, event| {
+            if window.label() == WINDOW {
+                if let WindowEvent::Focused(false) = event {
+                    let app = window.app_handle();
+                    let mode = app.state::<Arc<AppState>>().inner.lock().unwrap().mode;
+                    if mode != Mode::Collapsed {
+                        set_mode(app, Mode::Collapsed);
+                    }
+                }
+            }
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+
+            // Hotkey
+            let hotkey = state.inner.lock().unwrap().settings.hotkey.clone();
+            if let Err(e) = register_hotkey(&handle, &hotkey) {
+                state.inner.lock().unwrap().hotkey_error = Some(e);
+            }
+
+            // Tray
+            let open = MenuItem::with_id(app, "open", "Open shade", true, None::<&str>)?;
+            let edit = MenuItem::with_id(app, "edit", "Edit devices…", true, None::<&str>)?;
+            let reload = MenuItem::with_id(app, "reload", "Reload devices", true, None::<&str>)?;
+            let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+            let rustdesk = MenuItem::with_id(app, "rustdesk", "Open RustDesk (sign in)", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit DeskShade", true, None::<&str>)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&open, &settings, &rustdesk, &sep, &edit, &reload, &sep, &quit])?;
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().cloned().expect("bundle icon"))
+                .tooltip("DeskShade")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, ev| match ev.id.as_ref() {
+                    "open" => set_mode(app, Mode::Expanded { pinned: true }),
+                    "settings" => {
+                        set_mode(app, Mode::Expanded { pinned: true });
+                        let _ = app.emit("shade://settings", ());
+                    }
+                    "edit" => {
+                        let st = app.state::<Arc<AppState>>();
+                        let _ = open_devices_file(st);
+                    }
+                    "reload" => reload_devices_inner(app),
+                    "rustdesk" => {
+                        let settings = app.state::<Arc<AppState>>().inner.lock().unwrap().settings.clone();
+                        if launch::open_rustdesk(&settings).is_err() {
+                            // Not set up yet: open the shade, which offers "Get RustDesk".
+                            set_mode(app, Mode::Expanded { pinned: true });
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                        toggle(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            // Window: collapsed pill at the top-centre.
+            if let Some(w) = app.get_webview_window(WINDOW) {
+                let monitor = state.inner.lock().unwrap().settings.monitor;
+                place(&w, monitor, COLLAPSED);
+                let _ = w.show();
+            }
+
+            let h = handle.clone();
+            std::thread::spawn(move || hover_loop(h));
+            std::thread::spawn(move || poll_loop(handle, poll_rx));
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running DeskShade");
+}

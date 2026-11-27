@@ -1,0 +1,17 @@
+# Upstream reference clones (Phase 0-2). Not committed.
+/vendor/
+
+# Local device list and secrets. Only devices.example.json is committed.
+/devices.json
+*.secrets.json
+.env
+.env.*
+
+# Build output
+target/
+node_modules/
+dist/
+build/
+
+# Tauri generated
+apps/shade/src-tauri/gen/

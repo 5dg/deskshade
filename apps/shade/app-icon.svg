@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#11131a"/>
+  <rect x="0.5" y="0.5" width="511" height="511" rx="111.5" fill="none" stroke="#2a2e3a" stroke-width="8"/>
+  <!-- the shade: a panel hanging from the top edge -->
+  <path d="M96 0h320v168a56 56 0 0 1-56 56H152a56 56 0 0 1-56-56z" fill="#2563eb"/>
+  <circle cx="176" cy="140" r="26" fill="#3ddc84"/>
+  <circle cx="256" cy="140" r="26" fill="#3ddc84"/>
+  <circle cx="336" cy="140" r="26" fill="#93a4c8"/>
+  <!-- screens below -->
+  <rect x="96" y="286" width="140" height="100" rx="16" fill="none" stroke="#e8eaf0" stroke-width="18"/>
+  <rect x="276" y="286" width="140" height="100" rx="16" fill="none" stroke="#e8eaf0" stroke-width="18"/>
+  <path d="M136 424h60M316 424h60" stroke="#e8eaf0" stroke-width="18" stroke-linecap="round"/>
+</svg>
