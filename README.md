@@ -9,7 +9,7 @@
 
 Click a device to connect. Click a thumbnail to jump to that session.
 
-> Status: early (v0.1). The controller runs on **Windows 10/11**. The machines you control can run anything RustDesk supports (Windows, Linux, macOS). See [docs/PROGRESS.md](docs/PROGRESS.md) for what works and what's planned.
+> Status: early (v0.2). DeskShade runs on **Windows 10/11**. **Linux and macOS support are coming soon.** The machines you control can already run anything RustDesk supports (Windows, Linux, macOS). See [docs/PROGRESS.md](docs/PROGRESS.md) for what works and what's planned.
 
 ## Install and set up
 
