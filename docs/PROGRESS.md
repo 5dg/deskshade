@@ -33,7 +33,8 @@ Done and checked by hand (1920×1080 at 150%):
   - Hovering the pill (~120 ms) opens it without stealing focus, and moving away closes it (~480 ms).
   - The global hotkey (default `Ctrl+Alt+Space`, configurable) toggles it and focuses it.
   - Escape, or a click outside, closes it.
-  - The tray menu has Open, Settings, Open RustDesk, Edit devices, Reload and Quit.
+  - Dragging the pill, or the open panel by its header, moves the shade. On release it snaps to the top centre of the monitor under the cursor, and that monitor is saved as the shade's monitor (the same setting as Settings → Monitor). Tested on one monitor (drag, drop back, click to open). Moving between two monitors is untested here.
+  - The tray menu has Open, Settings, Open RustDesk, Add device, Reload and Quit.
 - **Devices:** managed in the shade (the **+** form, and ✎ to edit or delete) or from the CLI.
   - Only the RustDesk ID is required. A blank name, type or system is filled in from RustDesk's record of the machine (`peers\<ID>.toml` `[info] hostname/platform`, written after the first connection) and kept up to date. Typed values are never overwritten.
   - The list is stored in `%APPDATA%\DeskShade\devices.json`, which starts empty.

@@ -265,7 +265,7 @@ function renderList(): string {
         ? `<div class="empty">No device matches “${esc(query)}”.</div>`
         : "";
 
-  const keys = `${s.settings.hotkey} toggle · ↑↓ Enter connect · Esc close · click a tile to switch to that session`;
+  const keys = `${s.settings.hotkey} toggle · ↑↓ Enter connect · Esc close · click a tile to switch to that session · drag here to move the shade to another monitor`;
   return `
     <div class="head" title="${esc(keys)}">
       <span class="title">DeskShade</span>
@@ -584,8 +584,19 @@ panel.addEventListener("input", (ev) => {
 setInterval(() => { if (state?.expanded && view === "list") refresh(); }, 2000);
 
 // Any interaction pins the panel open until Esc or a click outside.
-panel.addEventListener("pointerdown", () => invoke("pin"));
-document.getElementById("pill")!.addEventListener("click", () => invoke("pin"));
+panel.addEventListener("pointerdown", (ev) => {
+  invoke("pin");
+  // Drag the shade by its header (not its buttons) to move it to another monitor.
+  const t = ev.target as HTMLElement;
+  if (ev.button === 0 && t.closest(".head") && !t.closest("button, input, select, a")) {
+    ev.preventDefault();
+    invoke("drag_start", { fromPill: false });
+  }
+});
+// The pill: a click opens the shade and a drag moves it; drag_start tells them apart.
+document.getElementById("pill")!.addEventListener("pointerdown", (ev) => {
+  if (ev.button === 0) invoke("drag_start", { fromPill: true });
+});
 
 window.addEventListener("keydown", (ev) => {
   invoke("pin");

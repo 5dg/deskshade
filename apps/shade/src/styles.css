@@ -67,7 +67,8 @@ body.expanded #pill { display: none; }
   to { transform: none; opacity: 1; }
 }
 
-.head { display: flex; align-items: center; gap: 8px; padding: 0 2px 4px; }
+.head { display: flex; align-items: center; gap: 8px; padding: 0 2px 4px; cursor: grab; }
+.head button { cursor: pointer; }
 .title { font-weight: 600; letter-spacing: 0.2px; }
 .count { color: var(--muted); font-size: 12px; }
 .spacer { flex: 1; }

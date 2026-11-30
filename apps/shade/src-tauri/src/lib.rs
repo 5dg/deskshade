@@ -7,6 +7,8 @@
 //!   away collapses it again, unless the panel has been clicked (focused).
 //! - **The global hotkey** (default Ctrl+Alt+Space) toggles the shade and focuses it.
 //! - **Escape, or a click outside** (focus lost), collapses it.
+//! - **Dragging** the pill or the panel's header moves the shade to the top-centre of whichever
+//!   monitor it's dropped on.
 //!
 //! Hover detection polls the global cursor position, so it works without focus on every OS.
 
@@ -65,6 +67,9 @@ struct Shared {
     poll_error: Option<String>,
     last_poll: Option<Instant>,
     mode: Mode,
+    /// The shade is being dragged to another spot or monitor (`drag_loop`). Hover and focus
+    /// changes leave it alone meanwhile.
+    dragging: bool,
     panel_w: f64,
     panel_h: f64,
     hotkey_error: Option<String>,
@@ -205,6 +210,9 @@ fn set_mode(app: &AppHandle, mode: Mode) {
     let state = app.state::<Arc<AppState>>();
     let (monitor, size, changed, poll) = {
         let mut s = state.inner.lock().unwrap();
+        if s.dragging {
+            return; // drag_loop places the window itself, and sets the mode when it's dropped
+        }
         let was_collapsed = s.mode == Mode::Collapsed;
         let changed = s.mode != mode;
         s.mode = mode;
@@ -262,7 +270,15 @@ fn hover_loop(app: AppHandle) {
             outside_ticks += 1;
             inside_ticks = 0;
         }
-        let mode = app.state::<Arc<AppState>>().inner.lock().unwrap().mode;
+        let (mode, dragging) = {
+            let st = app.state::<Arc<AppState>>();
+            let s = st.inner.lock().unwrap();
+            (s.mode, s.dragging)
+        };
+        if dragging {
+            (inside_ticks, outside_ticks) = (0, 0);
+            continue;
+        }
         match mode {
             Mode::Collapsed if inside_ticks == HOVER_OPEN_TICKS => {
                 set_mode(&app, Mode::Expanded { pinned: false })
@@ -275,6 +291,100 @@ fn hover_loop(app: AppHandle) {
             _ => {}
         }
     }
+}
+
+// ---------- dragging to another monitor ----------
+
+/// The monitor (index in `monitors()` order) containing a physical screen point.
+fn monitor_at(w: &WebviewWindow, x: f64, y: f64) -> Option<(usize, tauri::Monitor)> {
+    monitors(w).into_iter().enumerate().find(|(_, m)| {
+        let (p, s) = (m.position(), m.size());
+        x >= p.x as f64 && x < (p.x + s.width as i32) as f64 && y >= p.y as f64 && y < (p.y + s.height as i32) as f64
+    })
+}
+
+/// Whether the primary mouse button is held (the physical left one, unless buttons are swapped).
+fn primary_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    // SAFETY: plain Win32 queries with no pointers.
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { VK_RBUTTON } else { VK_LBUTTON };
+        (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0
+    }
+}
+
+/// Movement (logical px) before a press becomes a drag rather than a click.
+const DRAG_THRESHOLD: f64 = 6.0;
+
+/// The mouse was pressed on the pill or the panel's header. Follow it from here: if the cursor
+/// moves, the shade shrinks to the pill and follows it, and when released it snaps to the
+/// top-centre of the monitor it was dropped on, which becomes the shade's monitor. A press on the
+/// pill that doesn't move is a click and opens the shade.
+#[tauri::command]
+fn drag_start(app: AppHandle, from_pill: bool) {
+    std::thread::spawn(move || drag_loop(app, from_pill));
+}
+
+fn drag_loop(app: AppHandle, from_pill: bool) {
+    let Some(w) = app.get_webview_window(WINDOW) else { return };
+    let Ok(start) = w.cursor_position() else { return };
+    let state = app.state::<Arc<AppState>>();
+    let was_expanded = {
+        let mut s = state.inner.lock().unwrap();
+        if s.dragging {
+            return;
+        }
+        s.dragging = true;
+        s.mode != Mode::Collapsed
+    };
+    let began = Instant::now();
+    let mut moved = false;
+    let mut last = start;
+    // Safety cap in case the button-up is never seen.
+    while primary_button_down() && began.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(8));
+        let Ok(c) = w.cursor_position() else { continue };
+        if (c.x - last.x).abs() < 1.0 && (c.y - last.y).abs() < 1.0 && moved {
+            continue;
+        }
+        last = c;
+        let scale = monitor_at(&w, c.x, c.y).map_or(1.0, |(_, m)| m.scale_factor());
+        if !moved {
+            if (c.x - start.x).hypot(c.y - start.y) < DRAG_THRESHOLD * scale {
+                continue;
+            }
+            moved = true;
+            preview::hide_all();
+            state.inner.lock().unwrap().mode = Mode::Collapsed;
+            let _ = app.emit("shade://mode", false);
+        }
+        // Carry the pill under the cursor, sized for the monitor it's over.
+        let (pw, ph) = ((COLLAPSED.0 * scale).round() as i32, (COLLAPSED.1 * scale).round() as i32);
+        let _ = w.set_size(PhysicalSize::new(pw as u32, ph as u32));
+        let _ = w.set_position(PhysicalPosition::new(c.x as i32 - pw / 2, c.y as i32 - ph / 2));
+    }
+    state.inner.lock().unwrap().dragging = false;
+
+    if !moved {
+        if from_pill {
+            set_mode(&app, Mode::Expanded { pinned: true });
+        }
+        return;
+    }
+    let settings = {
+        let mut s = state.inner.lock().unwrap();
+        if let Some((i, _)) = monitor_at(&w, last.x, last.y) {
+            s.settings.monitor = i;
+        }
+        s.settings.clone()
+    };
+    if let Err(e) = config::save_settings(&settings) {
+        eprintln!("couldn't save the shade's monitor: {e}");
+    }
+    // Snap to the top of the new monitor; reopen there if it was open.
+    set_mode(&app, if was_expanded { Mode::Expanded { pinned: true } } else { Mode::Collapsed });
+    let _ = app.emit("shade://changed", ());
 }
 
 // ---------- online polling ----------
@@ -763,6 +873,7 @@ pub fn run() {
             poll_error: None,
             last_poll: None,
             mode: Mode::Collapsed,
+            dragging: false,
             panel_w: EXPANDED_W_MIN,
             panel_h: 320.0,
             hotkey_error: None,
@@ -798,6 +909,7 @@ pub fn run() {
             panel_size,
             collapse,
             pin,
+            drag_start,
             tiles_sync,
             get_rustdesk,
             open_rustdesk,

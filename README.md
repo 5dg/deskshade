@@ -28,6 +28,7 @@ Click a device to connect. Click a thumbnail to jump to that session.
    - Click a device to connect.
    - Open sessions appear as live tiles; click one to switch to it.
    - **Esc** or a click outside closes the shade.
+   - **Drag** the pill, or the open shade by its header, onto another monitor. It snaps to the top centre there and stays on that monitor.
 8. **Settings** (⚙): hotkey, which monitor, and your own RustDesk server (ID server, relay, key). Leave the server fields empty to use the public servers.
 
 ## Command line
